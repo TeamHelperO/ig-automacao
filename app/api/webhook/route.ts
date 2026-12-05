@@ -99,7 +99,33 @@ async function getActiveAutomations(accountId: string) {
     .select("*")
     .eq("account_id", accountId)
     .eq("active", true);
-  return data ?? [];
+  // como só a 1ª automação que bate dispara, as mais específicas vêm
+  // primeiro: anúncio específico > post específico > resto
+  const specificity = (a: any) =>
+    (a.target_ad_ids?.length ? 2 : 0) + (a.target_media_id ? 1 : 0);
+  return (data ?? []).sort((a: any, b: any) => specificity(b) - specificity(a));
+}
+
+/** A automação aceita esse anúncio (ou ausência de anúncio)? */
+function matchesAd(automation: any, adId: string | null): boolean {
+  const targets: string[] = automation.target_ad_ids ?? [];
+  if (!targets.length) return true;
+  return Boolean(adId && targets.includes(adId));
+}
+
+/** Guarda no contato o 1º anúncio que trouxe ele (não sobrescreve). */
+async function recordAdSource(contact: any, adId: string | null, adTitle: string | null) {
+  if (!adId || contact.source_ad_id) return;
+  await supabaseAdmin
+    .from("contacts")
+    .update({
+      source_ad_id: adId,
+      source_ad_title: adTitle,
+      source_ad_at: new Date().toISOString(),
+    })
+    .eq("id", contact.id);
+  contact.source_ad_id = adId;
+  contact.source_ad_title = adTitle;
 }
 
 function matchesKeyword(text: string, keywords: string[], matchType: string): boolean {
@@ -160,6 +186,11 @@ async function handleComment(account: any, value: any) {
   const fromId: string | undefined = value?.from?.id;
   const fromUsername: string | undefined = value?.from?.username;
 
+  // comentário feito num anúncio / post impulsionado
+  const adId: string | null = value?.media?.ad_id ?? null;
+  const adTitle: string | null = value?.media?.ad_title ?? null;
+  const isAd = Boolean(adId) || value?.media?.media_product_type === "AD";
+
   if (!commentId || !commentText || !fromId) return;
 
   const automations = await getActiveAutomations(account.id);
@@ -172,9 +203,13 @@ async function handleComment(account: any, value: any) {
       automation.target_media_id !== originalMediaId
     )
       continue;
+    if (automation.comment_source === "organic" && isAd) continue;
+    if (automation.comment_source === "ad" && !isAd) continue;
+    if (!matchesAd(automation, adId)) continue;
     if (!matchesKeyword(commentText, automation.keywords, automation.match_type)) continue;
 
     const contact = await upsertContact(account, fromId, fromUsername);
+    await recordAdSource(contact, adId, adTitle);
     const windowExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
     await enqueue({
@@ -256,6 +291,15 @@ async function handleMessaging(account: any, messaging: any) {
     contactUpdate.referral = referral;
   }
 
+  // conversa iniciada por anúncio de clique pro Direct
+  const referralAdId: string | null = referral?.ad_id ?? null;
+  if (referralAdId && !contact.source_ad_id) {
+    contactUpdate.source_ad_id = referralAdId;
+    contactUpdate.source_ad_title = referral?.ads_context_data?.ad_title ?? null;
+    contactUpdate.source_ad_at = new Date().toISOString();
+    contact.source_ad_id = referralAdId;
+  }
+
   // qualquer mensagem da pessoa (não só o toque no botão) abre/renova a
   // janela de 24h de verdade, e entra no histórico da caixa de entrada
   await supabaseAdmin.from("contacts").update(contactUpdate).eq("id", contact.id);
@@ -283,6 +327,8 @@ async function handleMessaging(account: any, messaging: any) {
   for (const automation of automations) {
     const triggerOk = isStoryReply ? automation.trigger_story_reply : automation.trigger_dm;
     if (!triggerOk) continue;
+    // em DM, o anúncio de origem é o que trouxe a conversa (clique pro Direct)
+    if (!matchesAd(automation, contact.source_ad_id ?? null)) continue;
     if (!matchesKeyword(text, automation.keywords, automation.match_type)) continue;
 
     await enqueue({

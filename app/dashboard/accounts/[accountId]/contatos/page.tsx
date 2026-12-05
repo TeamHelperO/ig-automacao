@@ -68,11 +68,15 @@ export default async function ContatosPage({
                   {c.automations?.name ?? "—"}
                 </td>
                 <td className="px-4 py-3 text-[var(--ink-faint)] text-xs">
-                  {c.referral?.source
-                    ? c.referral.source === "ADS"
-                      ? "🎯 anúncio"
-                      : c.referral.source
-                    : "—"}
+                  {c.source_ad_id ? (
+                    <span title={`ID do anúncio: ${c.source_ad_id}`}>
+                      📣 {c.source_ad_title || <span className="mono">anúncio …{c.source_ad_id.slice(-6)}</span>}
+                    </span>
+                  ) : c.referral?.source ? (
+                    c.referral.source === "ADS" ? "🎯 anúncio" : c.referral.source
+                  ) : (
+                    "orgânico"
+                  )}
                 </td>
                 <td className="px-4 py-3 text-[var(--ink-faint)] mono text-xs">
                   {new Date(c.first_contact_at).toLocaleString("pt-BR", {

@@ -23,6 +23,15 @@ type Media = {
   thumbnail_url?: string;
 };
 
+type SeenAd = {
+  ad_id: string;
+  ad_title: string | null;
+  events_count: number;
+  last_seen: string;
+  thumbnail: string | null;
+  caption: string | null;
+};
+
 type BlockKind = "publicReply" | "dm" | "text" | "button" | "followup";
 
 type Block = {
@@ -45,6 +54,8 @@ type TriggerData = {
   keywords: string;
   match_type: string;
   target_media_id: string;
+  comment_source: "any" | "organic" | "ad";
+  target_ad_ids: string[];
 };
 
 function uid() {
@@ -131,7 +142,11 @@ export default function FlowBuilder({ automationId }: { automationId?: string })
     keywords: "",
     match_type: "contains",
     target_media_id: "",
+    comment_source: "any",
+    target_ad_ids: [],
   });
+  const [ads, setAds] = useState<SeenAd[]>([]);
+  const [manualAdId, setManualAdId] = useState("");
   const [blocks, setBlocks] = useState<Block[]>([]);
 
   const [editing, setEditing] = useState<string | null>(null);
@@ -145,6 +160,10 @@ export default function FlowBuilder({ automationId }: { automationId?: string })
     fetch(`/api/media?account_id=${params.accountId}`)
       .then((r) => r.json())
       .then((json) => setMedia(json.data ?? []));
+    fetch(`/api/ads?account_id=${params.accountId}`)
+      .then((r) => r.json())
+      .then((json) => setAds(json.data ?? []))
+      .catch(() => setAds([]));
   }, [params.accountId]);
 
   // modo edição: carrega a automação + a sequência existentes antes de montar o canvas
@@ -166,6 +185,8 @@ export default function FlowBuilder({ automationId }: { automationId?: string })
         keywords: (a.keywords ?? []).join(", "),
         match_type: a.match_type ?? "contains",
         target_media_id: a.target_media_id ?? "",
+        comment_source: a.comment_source ?? "any",
+        target_ad_ids: a.target_ad_ids ?? [],
       });
 
       const loaded: Block[] = [];
@@ -292,7 +313,15 @@ export default function FlowBuilder({ automationId }: { automationId?: string })
       if (trigger.trigger_comment) list.push("comentário");
       if (trigger.trigger_story_reply) list.push("story");
       if (trigger.trigger_dm) list.push("dm");
-      return `${list.join(" · ") || "sem gatilho"} · "${trigger.keywords || "qualquer"}"`;
+      let origin = "";
+      if (trigger.target_ad_ids.length) {
+        origin = trigger.target_ad_ids.length === 1 ? " · 📣 1 anúncio" : ` · 📣 ${trigger.target_ad_ids.length} anúncios`;
+      } else if (trigger.trigger_comment && trigger.comment_source === "ad") {
+        origin = " · 📣 só anúncios";
+      } else if (trigger.trigger_comment && trigger.comment_source === "organic") {
+        origin = " · só orgânico";
+      }
+      return `${list.join(" · ") || "sem gatilho"} · "${trigger.keywords || "qualquer"}"${origin}`;
     })();
 
     const dataById: Record<string, any> = {
@@ -370,6 +399,8 @@ export default function FlowBuilder({ automationId }: { automationId?: string })
       keywords: trigger.keywords.split(",").map((k) => k.trim()).filter(Boolean),
       match_type: trigger.match_type,
       target_media_id: trigger.target_media_id || null,
+      comment_source: trigger.target_ad_ids.length ? "any" : trigger.comment_source,
+      target_ad_ids: trigger.target_ad_ids,
       public_replies: publicReplyBlocks.filter((b) => !b.ai_enabled).map((b) => b.text),
       welcome_dm_text: dmBlock?.text ?? "",
       quick_reply_label: dmBlock?.quick_reply_label ?? "",
@@ -525,6 +556,14 @@ export default function FlowBuilder({ automationId }: { automationId?: string })
               ))}
             </div>
           </div>
+
+          <AdOriginPicker
+            trigger={trigger}
+            setTrigger={setTrigger}
+            ads={ads}
+            manualAdId={manualAdId}
+            setManualAdId={setManualAdId}
+          />
         </EditModal>
       )}
 
@@ -746,6 +785,143 @@ function AiToggle({
       {aiEnabled && (
         <input value={tone} onChange={(e) => onToneChange(e.target.value)} className="input" placeholder="Tom da marca (opcional)" />
       )}
+    </div>
+  );
+}
+
+function AdOriginPicker({
+  trigger,
+  setTrigger,
+  ads,
+  manualAdId,
+  setManualAdId,
+}: {
+  trigger: TriggerData;
+  setTrigger: React.Dispatch<React.SetStateAction<TriggerData>>;
+  ads: SeenAd[];
+  manualAdId: string;
+  setManualAdId: (v: string) => void;
+}) {
+  const selected = new Set(trigger.target_ad_ids);
+  const toggle = (id: string) =>
+    setTrigger((t) => ({
+      ...t,
+      target_ad_ids: t.target_ad_ids.includes(id)
+        ? t.target_ad_ids.filter((x) => x !== id)
+        : [...t.target_ad_ids, id],
+    }));
+  const addManual = () => {
+    const id = manualAdId.trim().replace(/\D/g, "");
+    if (!id) return;
+    if (!trigger.target_ad_ids.includes(id)) {
+      setTrigger((t) => ({ ...t, target_ad_ids: [...t.target_ad_ids, id] }));
+    }
+    setManualAdId("");
+  };
+  // IDs escolhidos que ainda não apareceram em nenhum evento (digitados na mão)
+  const knownIds = new Set(ads.map((a) => a.ad_id));
+  const manualOnly = trigger.target_ad_ids.filter((id) => !knownIds.has(id));
+  const fmt = (iso: string) =>
+    new Date(iso).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit" });
+
+  return (
+    <div className="mt-4 pt-4 border-t border-[var(--border)]">
+      <span className="block text-xs font-medium text-[var(--ink-soft)] mb-1.5">📣 Origem (anúncios)</span>
+
+      {trigger.trigger_comment && trigger.target_ad_ids.length === 0 && (
+        <Field label="Comentários de">
+          <select
+            value={trigger.comment_source}
+            onChange={(e) =>
+              setTrigger((t) => ({ ...t, comment_source: e.target.value as TriggerData["comment_source"] }))
+            }
+            className="input"
+          >
+            <option value="any">Posts orgânicos e anúncios</option>
+            <option value="organic">Só posts orgânicos</option>
+            <option value="ad">Só anúncios (qualquer um)</option>
+          </select>
+        </Field>
+      )}
+
+      <p className="text-[11px] text-[var(--ink-faint)] mb-2">
+        Anúncio específico (opcional): a automação só dispara pra comentários nesse anúncio
+        {trigger.trigger_dm || trigger.trigger_story_reply
+          ? " e pra conversas que começaram por ele (clique pro Direct)"
+          : ""}
+        . Aparecem aqui os anúncios que já receberam comentário ou conversa.
+      </p>
+
+      {ads.length > 0 ? (
+        <div className="flex flex-col gap-1.5 max-h-56 overflow-y-auto mb-2">
+          {ads.map((ad) => (
+            <button
+              key={ad.ad_id}
+              type="button"
+              onClick={() => toggle(ad.ad_id)}
+              className={`flex items-center gap-2 text-left rounded-lg p-1.5 ${
+                selected.has(ad.ad_id)
+                  ? "ring-2 ring-[var(--signal)] bg-[var(--signal-soft)]"
+                  : "border border-[var(--border)]"
+              }`}
+            >
+              {ad.thumbnail ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={ad.thumbnail} alt="" className="w-10 h-10 rounded object-cover shrink-0" />
+              ) : (
+                <span className="w-10 h-10 rounded bg-[var(--paper)] flex items-center justify-center shrink-0">📣</span>
+              )}
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs text-[var(--ink)] truncate">
+                  {ad.ad_title || ad.caption || "Anúncio sem título"}
+                </span>
+                <span className="block text-[10px] text-[var(--ink-faint)] mono truncate">
+                  {ad.ad_id} · {ad.events_count} evento(s) · últ. {fmt(ad.last_seen)}
+                </span>
+              </span>
+              <span className="text-sm">{selected.has(ad.ad_id) ? "✓" : ""}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="text-[11px] text-[var(--ink-faint)] mb-2 italic">
+          Nenhum anúncio recebeu comentário ainda — dá pra colar o ID do anúncio abaixo.
+        </p>
+      )}
+
+      {manualOnly.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-2">
+          {manualOnly.map((id) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => toggle(id)}
+              className="pill pill-signal mono text-[10px]"
+              title="Remover"
+            >
+              {id} ✕
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="flex gap-2">
+        <input
+          value={manualAdId}
+          onChange={(e) => setManualAdId(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              addManual();
+            }
+          }}
+          className="input mono text-xs"
+          placeholder="ID do anúncio (Gerenciador de Anúncios)"
+        />
+        <button type="button" onClick={addManual} className="btn btn-outline shrink-0">
+          Adicionar
+        </button>
+      </div>
     </div>
   );
 }

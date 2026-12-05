@@ -165,6 +165,31 @@ export async function listMedia(params: {
   };
 }
 
+/**
+ * Tenta pegar miniatura/legenda de uma mídia pelo ID (ex.: a mídia de um
+ * anúncio que recebeu comentário). Devolve null se a API não liberar —
+ * mídia de anúncio "dark post" às vezes não é legível pela conta.
+ */
+export async function tryGetMedia(params: { mediaId: string; accessToken: string }) {
+  try {
+    const url = new URL(`${GRAPH_BASE}/${params.mediaId}`);
+    url.searchParams.set("fields", "id,media_type,media_url,thumbnail_url,caption,permalink");
+    url.searchParams.set("access_token", params.accessToken);
+    const res = await fetch(url.toString(), { next: { revalidate: 3600 } });
+    if (!res.ok) return null;
+    return (await res.json()) as {
+      id: string;
+      media_type?: string;
+      media_url?: string;
+      thumbnail_url?: string;
+      caption?: string;
+      permalink?: string;
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Mostra "digitando..." pro destinatário, pra parecer mais natural antes de responder. */
 export async function sendTypingIndicator(params: { igUserId: string; accessToken: string; recipientId: string }) {
   const url = new URL(`${GRAPH_BASE}/${params.igUserId}/messages`);

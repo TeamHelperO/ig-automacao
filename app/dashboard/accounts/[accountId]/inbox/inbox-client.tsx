@@ -11,6 +11,8 @@ type Conversation = {
   last_message: { text: string; direction: string; created_at: string };
   window_open: boolean;
   ai_paused: boolean;
+  source_ad_id: string | null;
+  source_ad_title: string | null;
 };
 
 type Message = {
@@ -139,7 +141,14 @@ export default function InboxClient() {
                       </span>
                       {c.username ? `@${c.username}` : c.display_name || c.ig_scoped_id}
                     </p>
-                    {c.window_open && <span className="pill-dot text-[var(--signal)] shrink-0" />}
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {c.source_ad_id && (
+                        <span className="text-xs" title={`Veio do anúncio ${c.source_ad_title ?? c.source_ad_id}`}>
+                          📣
+                        </span>
+                      )}
+                      {c.window_open && <span className="pill-dot text-[var(--signal)]" />}
+                    </span>
                   </div>
                   <p className="text-xs text-[var(--ink-faint)] truncate mt-0.5">
                     {c.last_message.direction === "outbound" ? "você: " : ""}
@@ -168,6 +177,11 @@ export default function InboxClient() {
                 {selected.username ? `@${selected.username}` : selected.display_name || selected.ig_scoped_id}
               </p>
               <div className="flex items-center gap-2">
+                {selected.source_ad_id && (
+                  <span className="pill pill-neutral" title={`ID do anúncio: ${selected.source_ad_id}`}>
+                    📣 {selected.source_ad_title || `anúncio …${selected.source_ad_id.slice(-6)}`}
+                  </span>
+                )}
                 {selected.ai_paused && (
                   <button
                     onClick={() => toggleAi(selected, false)}
