@@ -58,6 +58,8 @@ export async function POST(req: NextRequest) {
       keywords: body.keywords ?? [],
       match_type: body.match_type ?? "contains",
       target_media_id: body.target_media_id ?? null,
+      target_ad_ids: Array.isArray(body.target_ad_ids) ? body.target_ad_ids : [],
+      comment_source: ["any", "organic", "ad"].includes(body.comment_source) ? body.comment_source : "any",
       public_replies: body.public_replies ?? [],
       welcome_dm_text: body.welcome_dm_text ?? null,
       quick_reply_label: body.quick_reply_label ?? null,
